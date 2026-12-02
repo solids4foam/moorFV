@@ -47,8 +47,19 @@ Foam::sixDoFFvBeamSolvers::beamFoamCoupled::beamFoamCoupled
     sixDoFRigidBodyMotionFvBeam& body
 )
 :
-    sixDoFFvBeamSolver(dict, body)
-{}
+    sixDoFFvBeamSolver(dict, body),
+    fluidRelaxation_(dict.getOrDefault<scalar>("fluidRelaxation", 1)),
+    relaxationStarted_(false),
+    fluidForcePrev_(Zero),
+    fluidMomentPrev_(Zero)
+{
+    if (fluidRelaxation_ <= 0 || fluidRelaxation_ > 1)
+    {
+        FatalIOErrorInFunction(dict)
+            << "fluidRelaxation must be in (0, 1]; got " << fluidRelaxation_
+            << exit(FatalIOError);
+    }
+}
 
 
 // * * * * * * * * * * * * * * * Member Functions  * * * * * * * * * * * * * //
@@ -70,8 +81,37 @@ void Foam::sixDoFFvBeamSolvers::beamFoamCoupled::solve
     // of rotation, which is the centre of mass
     const point CoR = centreOfRotation();
 
+    // Body acceleration of the previous call, at which the fluid load was
+    // computed; its change measures the coupling convergence
+    const vector aPrevIter = a();
+
     vector force = fGlobal;
     vector moment = tauGlobal;
+
+    // Fluid load relaxation. The moment is relaxed in body axes, as
+    // FvBeamNewmark relaxes the torque; Q is the orientation the moment was
+    // computed at
+    if (fluidRelaxation_ < 1)
+    {
+        vector momentBody = (Q().T() & tauGlobal);
+
+        if (relaxationStarted_)
+        {
+            force =
+                fluidForcePrev_ + fluidRelaxation_*(force - fluidForcePrev_);
+            momentBody =
+                fluidMomentPrev_
+              + fluidRelaxation_*(momentBody - fluidMomentPrev_);
+        }
+
+        relaxationStarted_ = true;
+        fluidForcePrev_ = force;
+        fluidMomentPrev_ = momentBody;
+
+        moment = (Q() & momentBody);
+    }
+
+    const vector fluidForce = force;
 
     const finiteVolumeBeam* beamRestraint = nullptr;
 
@@ -139,6 +179,20 @@ void Foam::sixDoFFvBeamSolvers::beamFoamCoupled::solve
         << ", angular velocity " << state.angularVelocity
         << ", beam force " << state.beamForce
         << ", Newton iterations " << state.iterations << endl;
+
+    // Coupling convergence: change in body acceleration since the previous
+    // call (the previous outer corrector, or the previous time step on the
+    // first corrector)
+    Info<< "beamFoamCoupled: fluid force " << fGlobal;
+
+    if (fluidRelaxation_ < 1)
+    {
+        Info<< ", relaxed " << fluidForce;
+    }
+
+    Info<< ", first corrector " << firstIter
+        << ", acceleration change "
+        << mag(a() - aPrevIter)/max(mag(a()), VSMALL) << endl;
 }
 
 
