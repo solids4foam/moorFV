@@ -34,6 +34,8 @@ License
 #include "uniformDimensionedFields.H"
 #include "forces.H"
 #include "mathematicalConstants.H"
+#include "fvMesh.H"
+#include "boundBox.H"
 
 // * * * * * * * * * * * * * * Static Data Members * * * * * * * * * * * * * //
 
@@ -161,8 +163,44 @@ Foam::sixDoFRigidBodyMotionFvBeamSolver::sixDoFRigidBodyMotionFvBeamSolver
     ),
     //---Modified Morphing}
     curTimeIndex_(-1),
-    CofGvelocity_(coeffDict().getOrDefault<word>("CofGvelocity", "none"))
+    CofGvelocity_(coeffDict().getOrDefault<word>("CofGvelocity", "none")),
+    couplingResidualLength_(0),
+    couplingResidualField_
+    (
+        IOobject
+        (
+            "bodyMotion",
+            mesh.time().timeName(),
+            mesh,
+            IOobject::NO_READ,
+            IOobject::NO_WRITE,
+            IOobject::REGISTER
+        ),
+        refCast<const fvMesh>(mesh),
+        dimensionedScalar(dimless, -1)
+    ),
+    fluidForcePrevIter_(Zero),
+    fluidMomentPrevIter_(Zero),
+    couplingResidualStarted_(false)
 {
+    if (!coeffDict().readIfPresent("couplingResidualLength", couplingResidualLength_))
+    {
+        // Half the largest extent of the moving patches
+        boundBox bb(boundBox::invertedBox);
+
+        for (const label patchi : patchSet_)
+        {
+            bb.add(mesh.boundaryMesh()[patchi].localPoints());
+        }
+
+        bb.reduce();
+
+        couplingResidualLength_ = 0.5*cmptMax(bb.span());
+    }
+
+    Info<< "sixDoFRigidBodyMotionFvBeam: coupling residual (bodyMotion) "
+        << "length " << couplingResidualLength_ << endl;
+
     if (rhoName_ == "rhoInf")
     {
         coeffDict().readEntry("rhoInf", rhoInf_);
@@ -328,6 +366,50 @@ void Foam::sixDoFRigidBodyMotionFvBeamSolver::solve()
         functionObjects::forces f("forces", db(), forcesDict);
 
         f.calcForcesMoments();
+
+        // Coupling residual: change in the fluid load on the body since the
+        // previous outer corrector of this time step, over the body's
+        // weight. The moment is turned into a force with
+        // couplingResidualLength. The raw fluid load is used, not the
+        // relaxed one, so the residual does not depend on the coupling
+        // relaxation. On the first corrector there is no previous corrector
+        // (the change since the previous time step is not a convergence
+        // measure), so the residual is set to 1, i.e. not converged.
+        //
+        // Stored in the placeholder field bodyMotion; the fvOption
+        // bodyMotionResidual records it with the solver performances, so
+        // that PIMPLE's residualControl can stop the outer correctors on it
+        // (see bodyMotionResidual.H for why it cannot be recorded here)
+        {
+            const vector fluidForce = f.forceEff();
+            const vector fluidMoment = f.momentEff();
+
+            scalar residual = 1;
+
+            if (!firstIter && couplingResidualStarted_)
+            {
+                const scalar weight =
+                    max(motion_.mass()*mag(g.value()), VSMALL);
+
+                residual =
+                    max
+                    (
+                        mag(fluidForce - fluidForcePrevIter_),
+                        mag(fluidMoment - fluidMomentPrevIter_)
+                       /max(couplingResidualLength_, VSMALL)
+                    )/weight;
+
+                Info<< "sixDoFRigidBodyMotionFvBeam: coupling residual "
+                    << residual << endl;
+            }
+
+            // Uniform
+            couplingResidualField_.primitiveFieldRef() = residual;
+
+            couplingResidualStarted_ = true;
+            fluidForcePrevIter_ = fluidForce;
+            fluidMomentPrevIter_ = fluidMoment;
+        }
 
         motion_.update
         (

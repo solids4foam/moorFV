@@ -46,6 +46,7 @@ SourceFiles
 
 #include "displacementMotionSolver.H"
 #include "sixDoFRigidBodyMotionFvBeam.H"
+#include "volFields.H"
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -117,6 +118,25 @@ class sixDoFRigidBodyMotionFvBeamSolver
 
         //- Name of the uniformVectorField for CofG velocity
         word CofGvelocity_;
+
+        // Coupling residual for PIMPLE residualControl
+
+            //- Length that turns the fluid moment into a force for the
+            //  residual (couplingResidualLength; default half the largest
+            //  extent of the moving patches)
+            scalar couplingResidualLength_;
+
+            //- Placeholder field holding the residual (uniform; -1 until
+            //  computed), never written: PIMPLE only checks residuals of
+            //  registered volume fields
+            volScalarField couplingResidualField_;
+
+            //- Fluid force and moment of the previous call
+            vector fluidForcePrevIter_;
+            vector fluidMomentPrevIter_;
+
+            //- Whether the previous values have been set
+            bool couplingResidualStarted_;
 
 
     // Private Member Functions
